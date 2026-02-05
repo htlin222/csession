@@ -1,15 +1,20 @@
-import { spawnSync } from "node:child_process";
+import { execaSync } from "execa";
 
 /**
  * Launch claude with the selected session
  * Uses --resume with session ID
  */
 export function launchClaude(sessionId: string): never {
-	// Spawn claude with --resume, inheriting stdio for full terminal control
-	const result = spawnSync("claude", ["--resume", sessionId, "--dangerously-skip-permissions"], {
-		stdio: "inherit",
-		shell: true,
-	});
-
-	process.exit(result.status ?? 0);
+	try {
+		// Use execa which handles TTY/stdio better
+		execaSync("claude", ["--resume", sessionId, "--dangerously-skip-permissions"], {
+			stdio: "inherit",
+			shell: true,
+		});
+		process.exit(0);
+	} catch (error) {
+		// Claude exited with error or user cancelled
+		const exitCode = (error as { exitCode?: number }).exitCode ?? 1;
+		process.exit(exitCode);
+	}
 }
