@@ -5,6 +5,8 @@ import type { FileInfo, Session } from "./types.js";
 
 const CLAUDE_PROJECTS_DIR = join(homedir(), ".claude", "projects");
 const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB limit for safety
+const MIN_FILE_SIZE = 1024; // 1KB minimum - smaller files are likely incomplete
+const MAX_AGE_DAYS = 90; // Skip sessions older than 90 days
 const MAX_LINES_TO_PARSE = 1000; // Only parse first 1000 lines for speed
 
 /**
@@ -162,8 +164,14 @@ export async function findSessionFiles(
 					const filePath = join(projectPath, entry);
 					const fileStat = await stat(filePath);
 
-					// Skip files that are too large
+					// Skip files that are too large or too small
 					if (fileStat.size > MAX_FILE_SIZE) continue;
+					if (fileStat.size < MIN_FILE_SIZE) continue;
+
+					// Skip files older than MAX_AGE_DAYS
+					const ageMs = Date.now() - fileStat.mtimeMs;
+					const ageDays = ageMs / (1000 * 60 * 60 * 24);
+					if (ageDays > MAX_AGE_DAYS) continue;
 
 					projectFiles.push({
 						path: filePath,

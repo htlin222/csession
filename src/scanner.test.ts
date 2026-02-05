@@ -12,6 +12,19 @@ import {
 	scanSessions,
 } from "./scanner.js";
 
+// Helper to create valid session content (>1KB to pass MIN_FILE_SIZE filter)
+function createSessionContent(overrides: Record<string, unknown> = {}): string {
+	const base = {
+		type: "user",
+		message: "Test message",
+		cwd: "/test",
+		gitBranch: "main",
+		padding: "x".repeat(1024), // Ensure >1KB
+		...overrides,
+	};
+	return JSON.stringify(base);
+}
+
 describe("decodeFolderName", () => {
 	it("decodes simple path", () => {
 		// Note: this test is environment-dependent since it uses homedir()
@@ -170,8 +183,11 @@ describe("findSessionFiles", () => {
 		await mkdir(projectDir, { recursive: true });
 
 		const validUUID = "12345678-1234-1234-1234-123456789abc";
-		await writeFile(join(projectDir, `${validUUID}.jsonl`), "{}");
-		await writeFile(join(projectDir, "invalid.jsonl"), "{}");
+		await writeFile(
+			join(projectDir, `${validUUID}.jsonl`),
+			createSessionContent(),
+		);
+		await writeFile(join(projectDir, "invalid.jsonl"), createSessionContent());
 		await writeFile(join(projectDir, "readme.md"), "test");
 
 		const files = await findSessionFiles(testDir);
@@ -186,7 +202,10 @@ describe("findSessionFiles", () => {
 		await mkdir(subagentsDir, { recursive: true });
 
 		const validUUID = "12345678-1234-1234-1234-123456789abc";
-		await writeFile(join(subagentsDir, `${validUUID}.jsonl`), "{}");
+		await writeFile(
+			join(subagentsDir, `${validUUID}.jsonl`),
+			createSessionContent(),
+		);
 
 		const files = await findSessionFiles(testDir);
 
@@ -322,7 +341,7 @@ describe("scanSessions", () => {
 
 		await writeFile(
 			join(projectDir, `${uuid1}.jsonl`),
-			JSON.stringify({ type: "user", message: "First" }),
+			createSessionContent({ message: "First" }),
 		);
 
 		// Small delay to ensure different mtimes
@@ -330,7 +349,7 @@ describe("scanSessions", () => {
 
 		await writeFile(
 			join(projectDir, `${uuid2}.jsonl`),
-			JSON.stringify({ type: "user", message: "Second" }),
+			createSessionContent({ message: "Second" }),
 		);
 
 		const sessions = await scanSessions(testDir);
