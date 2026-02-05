@@ -7,6 +7,7 @@ import type { FileInfo, Session } from "./types.js";
 const CLAUDE_TRANSCRIPTS_DIR = join(homedir(), ".claude", "transcripts");
 const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB limit for safety
 const MIN_FILE_SIZE = 512; // 512B minimum
+const MAX_AGE_HOURS = 24; // Only show sessions from last 24 hours (older ones may not be resumable)
 const MAX_LINES_TO_PARSE = 1000; // Only parse first 1000 lines for speed
 
 /**
@@ -169,6 +170,11 @@ export async function findSessionFiles(
 				// Skip files that are too large or too small
 				if (fileStat.size > MAX_FILE_SIZE) continue;
 				if (fileStat.size < MIN_FILE_SIZE) continue;
+
+				// Skip files older than MAX_AGE_HOURS (they may not be resumable)
+				const ageMs = Date.now() - fileStat.mtimeMs;
+				const ageHours = ageMs / (1000 * 60 * 60);
+				if (ageHours > MAX_AGE_HOURS) continue;
 
 				// Extract short session ID from filename (last part before .jsonl)
 				// Format: projectname_YYYYMMDD_HHMMSS_shortid.jsonl

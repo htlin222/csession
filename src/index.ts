@@ -40,12 +40,8 @@ async function main(): Promise<void> {
 		process.exit(0);
 	}
 
-	// Find the selected session to get its cwd
-	const selectedSession = sessions.find((s) => s.id === selectedId);
-	const cwd = selectedSession?.cwd;
-
-	// Launch claude with --continue in session's cwd
-	launchClaude(selectedId, cwd);
+	// Launch claude with --resume
+	launchClaude(selectedId);
 }
 
 main().catch((err) => {
