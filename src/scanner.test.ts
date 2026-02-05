@@ -10,19 +10,38 @@ import {
 	isValidUUID,
 	parseSessionFile,
 	scanSessions,
+	shortenPath,
 } from "./scanner.js";
 
-// Helper to create valid session content (>1KB to pass MIN_FILE_SIZE filter)
-function createSessionContent(overrides: Record<string, unknown> = {}): string {
+// Helper to create valid session content (>512B to pass MIN_FILE_SIZE filter)
+// Must include sessionId for transcript format
+function createSessionContent(
+	sessionId: string,
+	overrides: Record<string, unknown> = {},
+): string {
 	const base = {
+		sessionId,
 		type: "user",
 		message: "Test message",
 		cwd: "/test",
 		gitBranch: "main",
-		padding: "x".repeat(1024), // Ensure >1KB
+		padding: "x".repeat(600), // Ensure >512B
 		...overrides,
 	};
 	return JSON.stringify(base);
+}
+
+// Helper to create transcript filename
+// Format: projectname_YYYYMMDD_HHMMSS_shortid.jsonl
+function createTranscriptFilename(
+	projectName: string,
+	sessionId: string,
+): string {
+	const shortId = sessionId.slice(0, 8);
+	const now = new Date();
+	const date = now.toISOString().slice(0, 10).replace(/-/g, "");
+	const time = now.toISOString().slice(11, 19).replace(/:/g, "");
+	return `${projectName}_${date}_${time}_${shortId}.jsonl`;
 }
 
 describe("decodeFolderName", () => {
@@ -154,7 +173,7 @@ describe("findSessionFiles", () => {
 		tmpdir(),
 		`csession-test-${process.pid}`,
 		".claude",
-		"projects",
+		"transcripts",
 	);
 
 	beforeEach(async () => {
@@ -169,7 +188,7 @@ describe("findSessionFiles", () => {
 	});
 
 	it("returns empty array for non-existent directory", async () => {
-		const files = await findSessionFiles("/nonexistent/.claude/projects");
+		const files = await findSessionFiles("/nonexistent/.claude/transcripts");
 		expect(files).toEqual([]);
 	});
 
@@ -178,38 +197,38 @@ describe("findSessionFiles", () => {
 		expect(files).toEqual([]);
 	});
 
-	it("finds .jsonl files with valid UUID names", async () => {
-		const projectDir = join(testDir, "-tmp-test");
-		await mkdir(projectDir, { recursive: true });
+	it("finds transcript files with valid format", async () => {
+		const sessionId = "12345678-1234-1234-1234-123456789abc";
+		const filename = createTranscriptFilename("testproject", sessionId);
 
-		const validUUID = "12345678-1234-1234-1234-123456789abc";
-		await writeFile(
-			join(projectDir, `${validUUID}.jsonl`),
-			createSessionContent(),
-		);
-		await writeFile(join(projectDir, "invalid.jsonl"), createSessionContent());
-		await writeFile(join(projectDir, "readme.md"), "test");
+		await writeFile(join(testDir, filename), createSessionContent(sessionId));
+		// Invalid format - no shortid
+		await writeFile(join(testDir, "invalid.jsonl"), "{}");
+		await writeFile(join(testDir, "readme.md"), "test");
 
 		const files = await findSessionFiles(testDir);
 
 		expect(files).toHaveLength(1);
-		expect(files[0].path).toContain(validUUID);
+		expect(files[0].path).toContain("12345678");
 	});
 
-	it("skips subagents directory", async () => {
-		const projectDir = join(testDir, "-tmp-test");
-		const subagentsDir = join(projectDir, "subagents");
-		await mkdir(subagentsDir, { recursive: true });
+	it("keeps only most recent file per session", async () => {
+		const sessionId = "12345678-1234-1234-1234-123456789abc";
 
-		const validUUID = "12345678-1234-1234-1234-123456789abc";
+		// Create two files for the same session
 		await writeFile(
-			join(subagentsDir, `${validUUID}.jsonl`),
-			createSessionContent(),
+			join(testDir, "project_20260101_100000_12345678.jsonl"),
+			createSessionContent(sessionId),
+		);
+		await writeFile(
+			join(testDir, "project_20260102_100000_12345678.jsonl"),
+			createSessionContent(sessionId),
 		);
 
 		const files = await findSessionFiles(testDir);
 
-		expect(files).toHaveLength(0);
+		// Should only return one file (most recent)
+		expect(files).toHaveLength(1);
 	});
 });
 
@@ -218,12 +237,12 @@ describe("parseSessionFile", () => {
 		tmpdir(),
 		`csession-parse-${process.pid}`,
 		".claude",
-		"projects",
+		"transcripts",
 	);
 	const validUUID = "12345678-1234-1234-1234-123456789abc";
 
 	beforeEach(async () => {
-		await mkdir(join(testDir, "-tmp-test"), { recursive: true });
+		await mkdir(testDir, { recursive: true });
 	});
 
 	afterEach(async () => {
@@ -233,10 +252,15 @@ describe("parseSessionFile", () => {
 		});
 	});
 
-	it("parses valid session file", async () => {
-		const filePath = join(testDir, "-tmp-test", `${validUUID}.jsonl`);
+	it("parses valid transcript file", async () => {
+		const filename = "testproject_20260101_120000_12345678.jsonl";
+		const filePath = join(testDir, filename);
 		const content = [
-			JSON.stringify({ cwd: "/tmp/test", gitBranch: "main" }),
+			JSON.stringify({
+				sessionId: validUUID,
+				cwd: "/tmp/test",
+				gitBranch: "main",
+			}),
 			JSON.stringify({ type: "user", message: "Hello world" }),
 		].join("\n");
 
@@ -256,19 +280,25 @@ describe("parseSessionFile", () => {
 		expect(session).toBeNull();
 	});
 
-	it("returns null for invalid UUID filename", async () => {
-		const filePath = join(testDir, "-tmp-test", "invalid.jsonl");
-		await writeFile(filePath, "{}");
+	it("returns null when sessionId is missing", async () => {
+		const filename = "testproject_20260101_120000_12345678.jsonl";
+		const filePath = join(testDir, filename);
+		await writeFile(filePath, JSON.stringify({ cwd: "/test" }));
 
 		const session = await parseSessionFile(filePath, Date.now());
 		expect(session).toBeNull();
 	});
 
 	it("handles malformed JSON lines gracefully", async () => {
-		const filePath = join(testDir, "-tmp-test", `${validUUID}.jsonl`);
+		const filename = "testproject_20260101_120000_12345678.jsonl";
+		const filePath = join(testDir, filename);
 		const content = [
 			"not json",
-			JSON.stringify({ type: "user", message: "Valid message" }),
+			JSON.stringify({
+				sessionId: validUUID,
+				type: "user",
+				message: "Valid message",
+			}),
 			"{ broken",
 		].join("\n");
 
@@ -281,8 +311,10 @@ describe("parseSessionFile", () => {
 	});
 
 	it("extracts structured message content", async () => {
-		const filePath = join(testDir, "-tmp-test", `${validUUID}.jsonl`);
+		const filename = "testproject_20260101_120000_12345678.jsonl";
+		const filePath = join(testDir, filename);
 		const content = JSON.stringify({
+			sessionId: validUUID,
 			type: "user",
 			message: {
 				content: [{ type: "text", text: "Structured content" }],
@@ -297,8 +329,9 @@ describe("parseSessionFile", () => {
 	});
 
 	it("defaults to (no prompt) when no user message found", async () => {
-		const filePath = join(testDir, "-tmp-test", `${validUUID}.jsonl`);
-		const content = JSON.stringify({ type: "assistant", message: "Response" });
+		const filename = "testproject_20260101_120000_12345678.jsonl";
+		const filePath = join(testDir, filename);
+		const content = JSON.stringify({ sessionId: validUUID, type: "assistant", message: "Response" });
 
 		await writeFile(filePath, content);
 
@@ -313,7 +346,7 @@ describe("scanSessions", () => {
 		tmpdir(),
 		`csession-scan-${process.pid}`,
 		".claude",
-		"projects",
+		"transcripts",
 	);
 
 	beforeEach(async () => {
@@ -327,29 +360,26 @@ describe("scanSessions", () => {
 		});
 	});
 
-	it("returns empty array for empty projects directory", async () => {
+	it("returns empty array for empty transcripts directory", async () => {
 		const sessions = await scanSessions(testDir);
 		expect(sessions).toEqual([]);
 	});
 
 	it("scans and sorts sessions by lastActive", async () => {
-		const projectDir = join(testDir, "-tmp-test");
-		await mkdir(projectDir, { recursive: true });
-
 		const uuid1 = "11111111-1111-1111-1111-111111111111";
 		const uuid2 = "22222222-2222-2222-2222-222222222222";
 
 		await writeFile(
-			join(projectDir, `${uuid1}.jsonl`),
-			createSessionContent({ message: "First" }),
+			join(testDir, "project_20260101_100000_11111111.jsonl"),
+			createSessionContent(uuid1, { message: "First" }),
 		);
 
 		// Small delay to ensure different mtimes
 		await new Promise((r) => setTimeout(r, 10));
 
 		await writeFile(
-			join(projectDir, `${uuid2}.jsonl`),
-			createSessionContent({ message: "Second" }),
+			join(testDir, "project_20260101_100001_22222222.jsonl"),
+			createSessionContent(uuid2, { message: "Second" }),
 		);
 
 		const sessions = await scanSessions(testDir);

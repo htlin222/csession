@@ -3,10 +3,10 @@ import { homedir } from "node:os";
 import { basename, dirname, join, normalize } from "node:path";
 import type { FileInfo, Session } from "./types.js";
 
-const CLAUDE_PROJECTS_DIR = join(homedir(), ".claude", "projects");
+// Transcripts contains resumable sessions, projects contains historical (non-resumable)
+const CLAUDE_TRANSCRIPTS_DIR = join(homedir(), ".claude", "transcripts");
 const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB limit for safety
-const MIN_FILE_SIZE = 1024; // 1KB minimum - smaller files are likely incomplete
-const MAX_AGE_DAYS = 90; // Skip sessions older than 90 days
+const MIN_FILE_SIZE = 512; // 512B minimum
 const MAX_LINES_TO_PARSE = 1000; // Only parse first 1000 lines for speed
 
 /**
@@ -37,6 +37,20 @@ export function decodeFolderName(encodedPath: string): string {
 		return `~${rest}`;
 	}
 	return decoded;
+}
+
+/**
+ * Shorten a full path by replacing home directory with ~
+ */
+export function shortenPath(fullPath: string): string {
+	if (!fullPath || typeof fullPath !== "string") {
+		return "unknown";
+	}
+	const home = homedir();
+	if (fullPath.startsWith(home)) {
+		return `~${fullPath.slice(home.length)}`;
+	}
+	return fullPath;
 }
 
 /**
@@ -126,78 +140,66 @@ function safeParseJSON(line: string): unknown | null {
 }
 
 /**
- * Find all .jsonl session files in ~/.claude/projects/
+ * Find all .jsonl session files in ~/.claude/transcripts/
+ * Transcripts are named: projectname_YYYYMMDD_HHMMSS_shortid.jsonl
+ * Multiple files can exist for the same session - we keep the most recent per session
  */
 export async function findSessionFiles(
-	projectsDir: string = CLAUDE_PROJECTS_DIR,
+	transcriptsDir: string = CLAUDE_TRANSCRIPTS_DIR,
 ): Promise<FileInfo[]> {
-	const files: FileInfo[] = [];
+	const sessionFiles = new Map<string, FileInfo>(); // sessionId -> most recent file
 
 	try {
 		// Validate path is within expected location
-		const normalizedPath = normalize(projectsDir);
+		const normalizedPath = normalize(transcriptsDir);
 		if (!normalizedPath.includes(".claude")) {
-			return files;
+			return [];
 		}
 
-		const projects = await readdir(normalizedPath);
+		const entries = await readdir(normalizedPath);
 
-		// Process directories in parallel for speed
-		const projectPromises = projects.map(async (project) => {
-			const projectPath = join(normalizedPath, project);
-			const projectFiles: FileInfo[] = [];
+		for (const entry of entries) {
+			if (!entry.endsWith(".jsonl")) continue;
+
+			const filePath = join(normalizedPath, entry);
 
 			try {
-				const projectStat = await stat(projectPath);
-				if (!projectStat.isDirectory()) return projectFiles;
+				const fileStat = await stat(filePath);
 
-				const entries = await readdir(projectPath);
+				// Skip files that are too large or too small
+				if (fileStat.size > MAX_FILE_SIZE) continue;
+				if (fileStat.size < MIN_FILE_SIZE) continue;
 
-				for (const entry of entries) {
-					// Skip subagents directory and non-jsonl files
-					if (entry === "subagents" || !entry.endsWith(".jsonl")) continue;
+				// Extract short session ID from filename (last part before .jsonl)
+				// Format: projectname_YYYYMMDD_HHMMSS_shortid.jsonl
+				const parts = entry.slice(0, -6).split("_"); // Remove .jsonl
+				if (parts.length < 4) continue;
 
-					// Validate filename looks like a UUID
-					const sessionId = entry.slice(0, -6); // Remove .jsonl
-					if (!isValidUUID(sessionId)) continue;
+				const shortId = parts[parts.length - 1];
+				if (!/^[0-9a-f]{8}$/i.test(shortId)) continue;
 
-					const filePath = join(projectPath, entry);
-					const fileStat = await stat(filePath);
-
-					// Skip files that are too large or too small
-					if (fileStat.size > MAX_FILE_SIZE) continue;
-					if (fileStat.size < MIN_FILE_SIZE) continue;
-
-					// Skip files older than MAX_AGE_DAYS
-					const ageMs = Date.now() - fileStat.mtimeMs;
-					const ageDays = ageMs / (1000 * 60 * 60 * 24);
-					if (ageDays > MAX_AGE_DAYS) continue;
-
-					projectFiles.push({
+				// Use short ID as key, keep most recent file per session
+				const existing = sessionFiles.get(shortId);
+				if (!existing || fileStat.mtimeMs > existing.mtime) {
+					sessionFiles.set(shortId, {
 						path: filePath,
 						mtime: fileStat.mtimeMs,
 					});
 				}
 			} catch {
-				// Skip inaccessible directories
+				// Skip inaccessible files
 			}
-
-			return projectFiles;
-		});
-
-		const results = await Promise.all(projectPromises);
-		for (const projectFiles of results) {
-			files.push(...projectFiles);
 		}
 	} catch {
-		// Projects directory doesn't exist
+		// Transcripts directory doesn't exist
 	}
 
-	return files;
+	return Array.from(sessionFiles.values());
 }
 
 /**
- * Parse a session .jsonl file and extract session info
+ * Parse a session .jsonl file from transcripts and extract session info
+ * Transcript filename format: projectname_YYYYMMDD_HHMMSS_shortid.jsonl
  */
 export async function parseSessionFile(
 	filePath: string,
@@ -213,26 +215,28 @@ export async function parseSessionFile(
 		const content = await readFile(normalizedPath, "utf-8");
 		const lines = content.trim().split("\n").slice(0, MAX_LINES_TO_PARSE);
 
+		let sessionId: string | null = null;
 		let cwd: string | null = null;
 		let gitBranch = "HEAD";
 		let firstPrompt = "";
 
-		// Extract session ID from filename (UUID.jsonl)
+		// Extract project name from filename (first part before date)
+		// Format: projectname_YYYYMMDD_HHMMSS_shortid.jsonl
 		const filename = basename(normalizedPath, ".jsonl");
-		if (!isValidUUID(filename)) {
-			return null;
-		}
-		const sessionId = filename;
-
-		// Extract folder from parent directory name
-		const projectDir = basename(dirname(normalizedPath));
-		const folder = decodeFolderName(projectDir);
+		const parts = filename.split("_");
+		// Project name is everything except last 3 parts (date, time, shortid)
+		const projectName = parts.slice(0, -3).join("_") || "unknown";
 
 		for (const line of lines) {
 			const entry = safeParseJSON(line);
 			if (!entry || typeof entry !== "object") continue;
 
 			const obj = entry as Record<string, unknown>;
+
+			// Get sessionId from file content
+			if (typeof obj.sessionId === "string" && !sessionId) {
+				sessionId = obj.sessionId;
+			}
 
 			// Get cwd
 			if (typeof obj.cwd === "string" && !cwd) {
@@ -253,13 +257,20 @@ export async function parseSessionFile(
 			}
 
 			// Early exit if we have all the info we need
-			if (cwd && firstPrompt && gitBranch !== "HEAD") {
+			if (sessionId && cwd && firstPrompt && gitBranch !== "HEAD") {
 				break;
 			}
 		}
 
+		if (!sessionId) {
+			return null;
+		}
+
 		// Clean up first prompt
 		firstPrompt = cleanPrompt(firstPrompt);
+
+		// Use cwd as folder display, fall back to project name
+		const folder = cwd ? shortenPath(cwd) : projectName;
 
 		return {
 			id: sessionId,
@@ -267,7 +278,7 @@ export async function parseSessionFile(
 			gitBranch,
 			lastActive: mtime,
 			firstPrompt: firstPrompt || "(no prompt)",
-			cwd: cwd || folder,
+			cwd: cwd || projectName,
 		};
 	} catch {
 		return null;
