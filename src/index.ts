@@ -40,8 +40,15 @@ async function main(): Promise<void> {
 		process.exit(0);
 	}
 
-	// Launch claude --resume with session ID
-	launchClaude(selectedId);
+	// Find selected session to get its cwd
+	const session = sessions.find((s) => s.id === selectedId);
+	if (!session?.cwd) {
+		console.error("Session directory not found");
+		process.exit(1);
+	}
+
+	// Launch claude --continue in session's directory
+	launchClaude(session.cwd);
 }
 
 main().catch((err) => {
