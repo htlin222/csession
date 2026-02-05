@@ -1,0 +1,31 @@
+{
+	"name": "csession",
+	"version": "1.0.0",
+	"description": "Fast TUI to browse and resume Claude Code sessions using fzf",
+	"type": "module",
+	"main": "dist/index.js",
+	"bin": {
+		"csession": "./dist/index.js"
+	},
+	"scripts": {
+		"build": "tsc",
+		"dev": "tsx src/index.ts",
+		"start": "node dist/index.js",
+		"test": "vitest run",
+		"test:watch": "vitest",
+		"test:coverage": "vitest run --coverage"
+	},
+	"keywords": ["claude", "claude-code", "tui", "fzf", "session"],
+	"author": "",
+	"license": "MIT",
+	"dependencies": {
+		"execa": "^8.0.0"
+	},
+	"devDependencies": {
+		"@types/node": "^20.0.0",
+		"@vitest/coverage-v8": "^2.0.0",
+		"tsx": "^4.0.0",
+		"typescript": "^5.0.0",
+		"vitest": "^2.0.0"
+	}
+}
