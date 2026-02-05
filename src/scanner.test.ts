@@ -331,7 +331,11 @@ describe("parseSessionFile", () => {
 	it("defaults to (no prompt) when no user message found", async () => {
 		const filename = "testproject_20260101_120000_12345678.jsonl";
 		const filePath = join(testDir, filename);
-		const content = JSON.stringify({ sessionId: validUUID, type: "assistant", message: "Response" });
+		const content = JSON.stringify({
+			sessionId: validUUID,
+			type: "assistant",
+			message: "Response",
+		});
 
 		await writeFile(filePath, content);
 

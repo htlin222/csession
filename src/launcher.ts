@@ -2,10 +2,14 @@ import { execSync } from "node:child_process";
 
 /**
  * Launch claude with the selected session
- * Replaces current process
+ * Uses --continue in the session's cwd directory
  */
-export function launchClaude(sessionId: string): never {
-	const args = ["--resume", sessionId, "--dangerously-skip-permissions"];
+export function launchClaude(sessionId: string, cwd?: string): never {
+	// Use --continue in the session's cwd, which resumes the most recent session there
+	// --resume with session ID seems to require API-stored sessions
+	const args = ["--continue", "--dangerously-skip-permissions"];
+
+	const workingDir = cwd || process.cwd();
 
 	// Use execSync with inherit to replace current process behavior
 	// This gives claude full control of the terminal
@@ -13,6 +17,7 @@ export function launchClaude(sessionId: string): never {
 		execSync(`claude ${args.join(" ")}`, {
 			stdio: "inherit",
 			env: process.env,
+			cwd: workingDir,
 		});
 		process.exit(0);
 	} catch (error) {

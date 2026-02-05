@@ -25,7 +25,7 @@ async function main(): Promise<void> {
 
 	if (sessions.length === 0) {
 		console.error("No Claude Code sessions found.");
-		console.error("Sessions are stored in ~/.claude/projects/");
+		console.error("Sessions are stored in ~/.claude/transcripts/");
 		process.exit(1);
 	}
 
@@ -40,8 +40,12 @@ async function main(): Promise<void> {
 		process.exit(0);
 	}
 
-	// Launch claude with selected session
-	launchClaude(selectedId);
+	// Find the selected session to get its cwd
+	const selectedSession = sessions.find((s) => s.id === selectedId);
+	const cwd = selectedSession?.cwd;
+
+	// Launch claude with --continue in session's cwd
+	launchClaude(selectedId, cwd);
 }
 
 main().catch((err) => {
