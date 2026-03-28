@@ -1,5 +1,9 @@
 # csession
 
+[![Stars](https://img.shields.io/github/stars/htlin222/csession?style=flat)](https://github.com/htlin222/csession/stargazers)
+[![Last Commit](https://img.shields.io/github/last-commit/htlin222/csession)](https://github.com/htlin222/csession/commits/main)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 Fast TUI to browse and resume Claude Code sessions using fzf.
 
 ## Features
